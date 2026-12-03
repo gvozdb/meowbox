@@ -54,6 +54,7 @@ test('deleteUser stops PM2, kills SFTP/SSH sessions and clears crontab before us
   assert.ok(order('pkill -TERM -u demo') > order('systemctl disable --now pm2@demo'));
   assert.ok(order('crontab -r -u demo') > order('pkill -TERM -u demo'));
   assert.ok(order('userdel demo') > order('crontab -r -u demo'));
+  assert.ok(order('systemctl reset-failed pm2@demo.service') > order('userdel demo'));
 });
 
 test('deleteUser escalates to SIGKILL and fails without userdel if processes survive', async () => {

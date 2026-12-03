@@ -219,6 +219,12 @@ export class SystemUserManager {
       return { success: false, error: result.stderr || `userdel failed (code ${result.exitCode})` };
     }
 
+    // Остановленный PM2-юнит удалённого юзера иначе навсегда висит в
+    // `systemctl --failed` и в мониторинге сервисов.
+    await this.executor
+      .execute('systemctl', ['reset-failed', `pm2@${username}.service`], { allowFailure: true })
+      .catch(() => {});
+
     return { success: true };
   }
 
