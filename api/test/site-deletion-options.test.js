@@ -99,7 +99,7 @@ test('site deletion executes only selected runtime artifacts', async () => {
       },
       findMany: async () => [],
     },
-    operation: { count: async () => 0 },
+    operation: { findMany: async () => [] },
   };
   prisma.$transaction = async (callback) => callback(prisma);
 
@@ -214,7 +214,7 @@ test('site deletion restores domain status and cleans snapshots when snapshot cr
           return { count: 1 };
         },
       },
-      operation: { count: async () => 0 },
+      operation: { findMany: async () => [] },
     },
     {
       isAgentConnected: () => true,
@@ -287,6 +287,8 @@ test('site deletion restores domain status and cleans snapshots when snapshot cr
 
 test('site deletion retry skips impossible snapshots and stops site services before userdel', async () => {
   const operationId = '70000000-0000-4000-8000-000000000007';
+  const priorOperationId = '80000000-0000-4000-8000-000000000008';
+  const jobs = [];
   const events = [];
   const deleted = [];
   const site = {
@@ -322,10 +324,10 @@ test('site deletion retry skips impossible snapshots and stops site services bef
       findUnique: async () => null,
     },
     operation: {
-      count: async ({ where }) => {
+      findMany: async ({ where }) => {
         assert.equal(where.siteId, site.id);
         assert.deepEqual(where.id, { not: operationId });
-        return 1;
+        return [{ id: priorOperationId }];
       },
     },
   };
@@ -335,6 +337,7 @@ test('site deletion retry skips impossible snapshots and stops site services bef
     {
       isAgentConnected: () => true,
       runAgentJob: async (input) => {
+        jobs.push(input);
         if (input.actionId === 'agent.application.snapshot') {
           throw new Error('Site root is missing');
         }
@@ -387,6 +390,12 @@ test('site deletion retry skips impossible snapshots and stops site services bef
     rootPath: '/var/www/demo',
   });
   assert.deepEqual(deleted, [site.id]);
+  assert.deepEqual(
+    jobs
+      .filter((job) => job.actionId === 'agent.application.cleanup_operation_snapshots')
+      .map((job) => job.payload.operationId),
+    [operationId, priorOperationId],
+  );
 });
 
 test('MinIO tenant cleanup is called only by an explicit removal choice', async () => {

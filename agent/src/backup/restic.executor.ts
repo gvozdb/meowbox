@@ -350,6 +350,9 @@ export class ResticExecutor {
     );
 
     if (check.exitCode === 0) {
+      // Репа есть — снимаем протухшие локи (упавший prune/backup), иначе
+      // все следующие бэкапы и удаления падают на «already locked».
+      await this.clearStaleLocks(base, env);
       return { success: true };
     }
 
@@ -1431,6 +1434,20 @@ export class ResticExecutor {
     }
   }
 
+  /**
+   * `restic unlock` без --remove-all удаляет только протухшие локи: старше
+   * 30 минут (живые процессы restic обновляют свои локи каждые 5 минут) или
+   * принадлежащие мёртвому PID на этом же хосте. Живые операции не задеваются.
+   */
+  private async clearStaleLocks(base: string[], env: Record<string, string>): Promise<void> {
+    const result = await this.executor.execute('restic', [...base, 'unlock', '--no-cache'], {
+      env, timeout: 120_000, allowFailure: true,
+    });
+    if (result.exitCode !== 0) {
+      console.warn(`[restic] unlock failed: ${result.stderr.slice(-300)}`);
+    }
+  }
+
   private async pruneRepository(base: string[], env: Record<string, string>): Promise<void> {
     const result = await this.executor.execute('restic', [...base, 'prune', '--no-cache'], {
       env, timeout: RESTIC_OPS.MAINTENANCE_TIMEOUT_MS, allowFailure: true,
@@ -1515,6 +1532,7 @@ export class ResticExecutor {
       ];
       if (!appendRetentionPolicyArgs(args, policy)) return { success: true };
 
+      await this.clearStaleLocks(base, env);
       const result = await this.executor.execute('restic', args, {
         env,
         timeout: TIMEOUTS.RESTIC,
@@ -1546,6 +1564,7 @@ export class ResticExecutor {
         return { success: false, error: 'Invalid snapshot id' };
       }
 
+      await this.clearStaleLocks(base, env);
       const r = await this.executor.execute(
         'restic',
         [...base, 'forget', snapshotId, '--no-cache'],
@@ -1581,6 +1600,7 @@ export class ResticExecutor {
       }
       const base = this.buildResticBaseArgs(siteName, storage);
       const env = this.buildEnv(storage);
+      await this.clearStaleLocks(base, env);
       for (let offset = 0; offset < ids.length; offset += RESTIC_FORGET_BATCH) {
         const chunk = ids.slice(offset, offset + RESTIC_FORGET_BATCH);
         const r = await this.executor.execute(

@@ -58,12 +58,14 @@ test('repository retention cannot select another host and prunes after zero remo
     keepDaily: 25, keepWeekly: 4, keepMonthly: 0, keepYearly: 1,
   }), { success: true });
 
-  assert.deepEqual(calls.map(({ args }) => args[2]), ['forget', 'prune']);
-  assert.deepEqual(calls[0].args.slice(2), [
+  assert.deepEqual(calls.map(({ args }) => args[2]), ['unlock', 'forget', 'prune']);
+  // unlock без --remove-all: снимаются только протухшие локи упавших процессов.
+  assert.deepEqual(calls[0].args.slice(2), ['unlock', '--no-cache']);
+  assert.deepEqual(calls[1].args.slice(2), [
     'forget', '--no-cache', '--tag', 'repo:panel-data', '--host', os.hostname(),
     '--group-by', 'host,tags', '--keep-daily', '25', '--keep-weekly', '4', '--keep-yearly', '1',
   ]);
-  assert.deepEqual(calls[1].args.slice(2), ['prune', '--no-cache']);
+  assert.deepEqual(calls[2].args.slice(2), ['prune', '--no-cache']);
   assert.ok(calls.every(({ command, options }) =>
     command === 'restic' && options.env.RESTIC_PASSWORD === storage.password));
 });

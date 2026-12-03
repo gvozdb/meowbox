@@ -151,6 +151,10 @@ test('restic deleteSnapshots forgets in batches and prunes once', async () => {
   const result = await restic.deleteSnapshots('demo', ids, { type: 'LOCAL', config: {}, password: 'x' });
 
   assert.deepEqual(result, { success: true });
+  const unlockAt = calls.findIndex((call) => call.includes('unlock'));
+  const firstForgetAt = calls.findIndex((call) => call.includes('forget'));
+  assert.ok(unlockAt >= 0 && unlockAt < firstForgetAt, 'stale locks are cleared before forget');
+  assert.ok(!calls[unlockAt].includes('--remove-all'), 'only stale locks are removed');
   const forgets = calls.filter((call) => call.includes('forget'));
   assert.equal(forgets.length, 2);
   assert.equal(forgets[0].filter((arg) => /^[0-9a-f]{8}$/.test(arg)).length, 100);

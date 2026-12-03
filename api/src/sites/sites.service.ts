@@ -1264,17 +1264,18 @@ export class SitesService implements OnModuleInit {
     let siteDeleted = false;
     // Повтор после упавшей попытки: часть файлов/БД уже может быть удалена,
     // и снапшот (tar корня + дамп БД) на них упадёт — сайт застревал навсегда.
-    const isRetry =
-      (await this.prisma.operation.count({
-        where: {
-          siteId: site.id,
-          type: 'SITE_DELETE',
-          id: { not: context.operationId },
-          status: {
-            in: ['FAILED', 'NEEDS_ATTENTION', 'UNKNOWN_RECOVERY_REQUIRED'],
-          },
+    const priorAttempts = await this.prisma.operation.findMany({
+      where: {
+        siteId: site.id,
+        type: 'SITE_DELETE',
+        id: { not: context.operationId },
+        status: {
+          in: ['FAILED', 'NEEDS_ATTENTION', 'UNKNOWN_RECOVERY_REQUIRED'],
         },
-      })) > 0;
+      },
+      select: { id: true },
+    });
+    const isRetry = priorAttempts.length > 0;
 
     await context.heartbeat('snapshot', 5);
     await this.prisma.siteDomain.updateMany({
@@ -1488,6 +1489,25 @@ export class SitesService implements OnModuleInit {
         }
       }
       await this.cleanupDeleteOperationSnapshots(context);
+      // Аварийные снапшоты упавших попыток (могут весить гигабайты) больше
+      // не нужны: сайт удалён успешно.
+      for (const prior of priorAttempts) {
+        await this.agentRelay
+          .runAgentJob({
+            operationId: context.operationId,
+            actionId: 'agent.application.cleanup_operation_snapshots',
+            step: `cleanup-snapshots:${prior.id}`,
+            deadlineAt: context.deadlineAt,
+            cancelSafe: false,
+            payload: { operationId: prior.id },
+          })
+          .catch((error) => {
+            this.logger.warn(
+              `Snapshot cleanup of earlier delete attempt ${prior.id} failed: ` +
+                safeErrorMessage(error),
+            );
+          });
+      }
       return { deletedSiteId: site.id, siteName: site.name };
     } catch (error) {
       const message = safeErrorMessage(error, 'Site deletion failed');
