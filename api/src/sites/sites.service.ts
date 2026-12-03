@@ -85,11 +85,6 @@ const DOMAINS_WITH_SSL = {
  * Per-site сервисы, которые надо выключить при удалении сайта (MinIO — отдельно,
  * по опции removeMinioData). Те же agent-события, что у handler.disableForSite.
  */
-const SITE_SERVICE_DISABLE_EVENTS: Record<string, string> = {
-  redis: 'redis:site-disable',
-  manticore: 'manticore:site-disable',
-};
-
 // Для MODX оба модуля (PHP + БД) включаются автоматически, вне зависимости от флагов в DTO.
 const MODX_TYPES: string[] = ['MODX_REVO', 'MODX_3'];
 
@@ -1624,18 +1619,22 @@ export class SitesService implements OnModuleInit {
       where: { siteId: site.id },
       select: { serviceKey: true },
     });
+    const params = {
+      siteName: site.name,
+      systemUser: site.systemUser ?? site.name,
+      rootPath: site.rootPath,
+    };
     for (const { serviceKey } of services) {
-      const event = SITE_SERVICE_DISABLE_EVENTS[serviceKey];
-      if (!event) continue;
-      const disabled = await this.agentRelay.emitToAgent(
-        event,
-        {
-          siteName: site.name,
-          systemUser: site.systemUser ?? site.name,
-          rootPath: site.rootPath,
-        },
-        120_000,
-      );
+      // Имена событий — литералы: инвентарь действий удалённой панели
+      // (test:federation) разбирает emitToAgent только со статическим событием.
+      let disabled: { success: boolean; error?: string };
+      if (serviceKey === 'redis') {
+        disabled = await this.agentRelay.emitToAgent('redis:site-disable', params, 120_000);
+      } else if (serviceKey === 'manticore') {
+        disabled = await this.agentRelay.emitToAgent('manticore:site-disable', params, 120_000);
+      } else {
+        continue;
+      }
       if (!disabled.success) {
         throw new Error(
           `${serviceKey} cleanup failed: ${disabled.error || 'agent did not confirm cleanup'}`,

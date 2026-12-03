@@ -49901,6 +49901,90 @@
       }
     },
     {
+      "actionId": "ws.agent-rpc.restic-delete-snapshots",
+      "transport": {
+        "kind": "socket.io",
+        "channel": "agent-rpc",
+        "event": "restic:delete-snapshots",
+        "direction": "api_to_agent"
+      },
+      "owner": "target",
+      "authorization": {
+        "roles": [
+          "SERVICE"
+        ],
+        "permissions": [
+          "ws.agent-rpc.restic-delete-snapshots"
+        ]
+      },
+      "request": {
+        "schema": "ws.agent-rpc.restic-delete-snapshots.payload",
+        "media": [
+          "application/json"
+        ]
+      },
+      "response": {
+        "schema": "ws.agent-rpc.restic-delete-snapshots.payload",
+        "media": [
+          "application/json"
+        ]
+      },
+      "execution": {
+        "mode": "INTERACTIVE"
+      },
+      "idempotency": {
+        "policy": "NOT_DECLARED",
+        "currentBehavior": "CURRENT_SOCKET_EVENT_HAS_NO_DURABLE_IDEMPOTENCY_CONTRACT"
+      },
+      "cancellation": {
+        "policy": "UNSUPPORTED",
+        "currentBehavior": "NO_TYPED_CANCELLATION_CONTRACT"
+      },
+      "deadline": {
+        "connectMs": 5000,
+        "headersMs": 10000,
+        "idleMs": 30000,
+        "operationMs": 30000,
+        "currentTimeoutMs": 30000,
+        "currentTimeoutSource": "AgentGateway.current-event-ack-budget"
+      },
+      "capability": "ws.agent-rpc.restic-delete-snapshots.v1",
+      "legacy": {
+        "behavior": "CURRENT_UNTYPED_SOCKET_EVENT_NOT_ACTIVATED_FOR_V1",
+        "remoteActivation": "DENY"
+      },
+      "codeOwner": {
+        "file": "agent/src/agent.service.ts",
+        "symbol": "AgentService.registerHandlers"
+      },
+      "sourceKey": "socketio|agent-rpc|restic:delete-snapshots",
+      "sourceBindings": [
+        "socketio|agent-rpc|agent-handler|restic:delete-snapshots",
+        "socketio|agent-rpc|api-emitter|restic:delete-snapshots"
+      ],
+      "traceability": {
+        "cf": [
+          "CF16",
+          "CF17"
+        ],
+        "a": [
+          "A19"
+        ],
+        "sp": [],
+        "im": [],
+        "bn": []
+      },
+      "verification": {
+        "test": "T-TRACE-001",
+        "metric": {
+          "name": "unclassified-source-declarations",
+          "comparator": "EQ",
+          "threshold": 0,
+          "unit": "declarations"
+        }
+      }
+    },
+    {
       "actionId": "ws.agent-rpc.restic-diff-file",
       "transport": {
         "kind": "socket.io",
@@ -52142,6 +52226,90 @@
       "sourceKey": "socketio|agent-rpc|site:php-regenerate-composer",
       "sourceBindings": [
         "socketio|agent-rpc|agent-handler|site:php-regenerate-composer"
+      ],
+      "traceability": {
+        "cf": [
+          "CF16",
+          "CF17"
+        ],
+        "a": [
+          "A19"
+        ],
+        "sp": [],
+        "im": [],
+        "bn": []
+      },
+      "verification": {
+        "test": "T-TRACE-001",
+        "metric": {
+          "name": "unclassified-source-declarations",
+          "comparator": "EQ",
+          "threshold": 0,
+          "unit": "declarations"
+        }
+      }
+    },
+    {
+      "actionId": "ws.agent-rpc.site-purge-trash",
+      "transport": {
+        "kind": "socket.io",
+        "channel": "agent-rpc",
+        "event": "site:purge-trash",
+        "direction": "api_to_agent"
+      },
+      "owner": "target",
+      "authorization": {
+        "roles": [
+          "SERVICE"
+        ],
+        "permissions": [
+          "ws.agent-rpc.site-purge-trash"
+        ]
+      },
+      "request": {
+        "schema": "ws.agent-rpc.site-purge-trash.payload",
+        "media": [
+          "application/json"
+        ]
+      },
+      "response": {
+        "schema": "ws.agent-rpc.site-purge-trash.payload",
+        "media": [
+          "application/json"
+        ]
+      },
+      "execution": {
+        "mode": "INTERACTIVE"
+      },
+      "idempotency": {
+        "policy": "NOT_DECLARED",
+        "currentBehavior": "CURRENT_SOCKET_EVENT_HAS_NO_DURABLE_IDEMPOTENCY_CONTRACT"
+      },
+      "cancellation": {
+        "policy": "UNSUPPORTED",
+        "currentBehavior": "NO_TYPED_CANCELLATION_CONTRACT"
+      },
+      "deadline": {
+        "connectMs": 5000,
+        "headersMs": 10000,
+        "idleMs": 30000,
+        "operationMs": 30000,
+        "currentTimeoutMs": 30000,
+        "currentTimeoutSource": "AgentGateway.current-event-ack-budget"
+      },
+      "capability": "ws.agent-rpc.site-purge-trash.v1",
+      "legacy": {
+        "behavior": "CURRENT_UNTYPED_SOCKET_EVENT_NOT_ACTIVATED_FOR_V1",
+        "remoteActivation": "DENY"
+      },
+      "codeOwner": {
+        "file": "agent/src/agent.service.ts",
+        "symbol": "AgentService.registerHandlers"
+      },
+      "sourceKey": "socketio|agent-rpc|site:purge-trash",
+      "sourceBindings": [
+        "socketio|agent-rpc|agent-handler|site:purge-trash",
+        "socketio|agent-rpc|api-emitter|site:purge-trash"
       ],
       "traceability": {
         "cf": [

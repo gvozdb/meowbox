@@ -1,6 +1,6 @@
 {
   "schemaVersion": "meowbox.browser-federation-http-actions/v1",
-  "matrixSha256": "03d93913428b2c1d1c571bf2c1746242c3f873f2899e21d1a38675c1867f5a6d",
+  "matrixSha256": "e2a7bd43113cf8567725764f01a512fee3a4195aebc8870883b419afae3901ef",
   "actions": [
     {
       "actionId": "http.post.admin-ip-allowlist-entries",
