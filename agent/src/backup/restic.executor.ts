@@ -1548,6 +1548,41 @@ export class ResticExecutor {
     }
   }
 
+  /**
+   * Какие из запрошенных снапшотов реально есть в репозитории (полные ID).
+   * restic 0.16 на `forget <полный ID>` грузит файл снапшота напрямую и при
+   * его отсутствии (снапшот уже удалила retention, а запись в панели осталась)
+   * до 15 минут ретраит «The specified key does not exist» — операция упирается
+   * в таймаут. Поэтому сначала сверяемся со списком и забываем только живые.
+   */
+  private async resolveExistingSnapshots(
+    base: string[], env: Record<string, string>, requested: string[],
+  ): Promise<string[]> {
+    const result = await this.executor.execute('restic',
+      [...base, 'snapshots', '--json', '--no-cache'],
+      { env, timeout: 300_000, allowFailure: true });
+    if (result.exitCode !== 0) {
+      throw new Error(`Restic snapshot inventory failed: ${result.stderr.slice(-500)}`);
+    }
+    const parsed: unknown = JSON.parse(result.stdout || '[]');
+    if (!Array.isArray(parsed)) throw new Error('Restic snapshot inventory is invalid');
+    const present = parsed.map((snapshot) => {
+      const id = (snapshot as { id?: unknown })?.id;
+      if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) {
+        throw new Error('Restic snapshot inventory is invalid');
+      }
+      return id;
+    });
+    const existing = new Set<string>();
+    for (const wanted of requested) {
+      const prefix = wanted.toLowerCase();
+      const matches = present.filter((id) => id.startsWith(prefix));
+      if (matches.length > 1) throw new Error(`Snapshot id ${wanted} is ambiguous`);
+      if (matches.length === 1) existing.add(matches[0]);
+    }
+    return [...existing];
+  }
+
   // ---------------------------------------------------------------------------
   // Delete single snapshot
   // ---------------------------------------------------------------------------
@@ -1565,9 +1600,11 @@ export class ResticExecutor {
       }
 
       await this.clearStaleLocks(base, env);
+      const existing = await this.resolveExistingSnapshots(base, env, [snapshotId]);
+      if (existing.length === 0) return { success: true };
       const r = await this.executor.execute(
         'restic',
-        [...base, 'forget', snapshotId, '--no-cache'],
+        [...base, 'forget', ...existing, '--no-cache'],
         { env, timeout: 600_000, allowFailure: true },
       );
       if (r.exitCode !== 0 && !onlyMissingSnapshotErrors(r.stderr)) {
@@ -1601,8 +1638,12 @@ export class ResticExecutor {
       const base = this.buildResticBaseArgs(siteName, storage);
       const env = this.buildEnv(storage);
       await this.clearStaleLocks(base, env);
-      for (let offset = 0; offset < ids.length; offset += RESTIC_FORGET_BATCH) {
-        const chunk = ids.slice(offset, offset + RESTIC_FORGET_BATCH);
+      const existing = await this.resolveExistingSnapshots(base, env, ids);
+      if (existing.length < ids.length) {
+        console.warn(`[restic] ${siteName}: ${ids.length - existing.length} of ${ids.length} snapshots are already gone`);
+      }
+      for (let offset = 0; offset < existing.length; offset += RESTIC_FORGET_BATCH) {
+        const chunk = existing.slice(offset, offset + RESTIC_FORGET_BATCH);
         const r = await this.executor.execute(
           'restic',
           [...base, 'forget', '--no-cache', ...chunk],

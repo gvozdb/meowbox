@@ -126,13 +126,19 @@ test('restic forget treats already-forgotten snapshots as deleted', () => {
   assert.equal(onlyMissingSnapshotErrors(''), false);
 });
 
-test('restic deleteSnapshots forgets in batches and prunes once', async () => {
+test('restic deleteSnapshots skips already-gone snapshots, forgets in batches and prunes once', async () => {
+  const ids = Array.from({ length: 150 }, (_, i) => i.toString(16).padStart(8, '0'));
+  ids[3] = 'deadbeef'; // уже удалён retention: в репозитории его нет
+  const present = ids.filter((id) => id !== 'deadbeef').map((id) => id.padEnd(64, 'a'));
   const calls = [];
   const executor = {
     execute: async (cmd, args) => {
       calls.push([cmd, ...args]);
-      if (args.includes('forget') && args.includes('deadbeef')) {
-        return { exitCode: 1, stdout: '', stderr: 'Ignoring "deadbeef": no matching ID found\n' };
+      if (args.includes('snapshots') && !args.includes('--tag')) {
+        return { exitCode: 0, stdout: JSON.stringify(present.map((id) => ({ id }))), stderr: '' };
+      }
+      if (args.includes('forget') && args.some((arg) => arg.startsWith('deadbeef'))) {
+        throw new Error('restic would retry a missing snapshot file for 15 minutes');
       }
       return { exitCode: 0, stdout: '[]', stderr: '' };
     },
@@ -146,8 +152,6 @@ test('restic deleteSnapshots forgets in batches and prunes once', async () => {
   restic.sweepUnreferencedSiteDatabases = async () => { sweeps += 1; };
   restic.pruneRepository = async () => { prunes += 1; };
 
-  const ids = Array.from({ length: 150 }, (_, i) => i.toString(16).padStart(8, '0'));
-  ids[3] = 'deadbeef';
   const result = await restic.deleteSnapshots('demo', ids, { type: 'LOCAL', config: {}, password: 'x' });
 
   assert.deepEqual(result, { success: true });
@@ -157,10 +161,30 @@ test('restic deleteSnapshots forgets in batches and prunes once', async () => {
   assert.ok(!calls[unlockAt].includes('--remove-all'), 'only stale locks are removed');
   const forgets = calls.filter((call) => call.includes('forget'));
   assert.equal(forgets.length, 2);
-  assert.equal(forgets[0].filter((arg) => /^[0-9a-f]{8}$/.test(arg)).length, 100);
+  assert.equal(forgets[0].filter((arg) => /^[0-9a-f]{64}$/.test(arg)).length, 100);
+  assert.equal(forgets[1].filter((arg) => /^[0-9a-f]{64}$/.test(arg)).length, 49);
   assert.equal(sweeps, 1);
   assert.equal(prunes, 1);
 
   const invalid = await restic.deleteSnapshots('demo', ['not-an-id;rm'], { type: 'LOCAL', config: {}, password: 'x' });
   assert.equal(invalid.success, false);
+});
+
+test('restic deleteSnapshot succeeds without forget when the snapshot is already gone', async () => {
+  const calls = [];
+  const restic = new ResticExecutor();
+  restic.executor = {
+    execute: async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return { exitCode: 0, stdout: '[]', stderr: '' };
+    },
+  };
+  restic.buildResticBaseArgs = () => ['-r', 'repo'];
+  restic.buildEnv = () => ({});
+  restic.pruneRepository = async () => { throw new Error('prune must not run'); };
+
+  const result = await restic.deleteSnapshot('demo', 'b6a0c673c2', { type: 'LOCAL', config: {}, password: 'x' });
+
+  assert.deepEqual(result, { success: true });
+  assert.ok(!calls.some((call) => call.includes('forget')));
 });
