@@ -57,6 +57,9 @@ function fixture() {
   const executions = [];
   const cleanups = [];
   const recoveryMarks = [];
+  const stuckQueries = [];
+  const superseded = [];
+  let stuckOperations = [];
   const sites = {
     assertDeleteReady: async (...args) => {
       preflights.push(args);
@@ -80,6 +83,10 @@ function fixture() {
       },
       operation: {
         findUnique: async () => existingOperation,
+        findMany: async ({ where }) => {
+          stuckQueries.push(where);
+          return stuckOperations;
+        },
       },
     },
     sites,
@@ -96,6 +103,12 @@ function fixture() {
         return () => {
           unregistered = true;
         };
+      },
+    },
+    {
+      supersedeAttentionOperation: async (...args) => {
+        superseded.push(args);
+        return true;
       },
     },
   );
@@ -116,6 +129,11 @@ function fixture() {
       existingOperation = value;
     },
     siteId,
+    stuckQueries,
+    superseded,
+    setStuckOperations: (value) => {
+      stuckOperations = value;
+    },
     wasUnregistered: () => unregistered,
   };
 }
@@ -250,4 +268,29 @@ test('site deletion rejects malformed durable payloads', async () => {
     ),
     /request is invalid/,
   );
+});
+
+test('site deletion retry supersedes stuck delete attempts that hold the locks', async () => {
+  const state = fixture();
+  const stuckId = crypto.randomUUID();
+  state.setStuckOperations([{ id: stuckId }]);
+
+  await state.service.enqueue(
+    state.siteId,
+    { userId: state.ownerId, role: 'ADMIN' },
+    options,
+    `site-delete-${crypto.randomUUID()}`,
+  );
+
+  assert.deepEqual(state.stuckQueries, [
+    {
+      siteId: state.siteId,
+      type: 'SITE_DELETE',
+      status: { in: ['NEEDS_ATTENTION', 'UNKNOWN_RECOVERY_REQUIRED'] },
+    },
+  ]);
+  assert.deepEqual(state.superseded, [
+    [stuckId, 'Superseded by a new site deletion attempt'],
+  ]);
+  assert.equal(state.admissions.length, 1);
 });

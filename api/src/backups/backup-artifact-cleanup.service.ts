@@ -106,6 +106,7 @@ export class BackupArtifactCleanupService {
     options: SiteBackupArtifactCleanupOptions,
     storageCache?: Map<string, BackupAgentStorage>,
     cleanupExports = true,
+    resticAlreadyRemoved = false,
   ): Promise<{ allArtifactsSelected: boolean }> {
     const storageType = this.storageType(backup);
     // Restic filePath is a snapshot reference, not an archive path.
@@ -117,7 +118,7 @@ export class BackupArtifactCleanupService {
     const remoteFile = hasFile && !localFile;
     let allArtifactsSelected = options.removeRemote;
 
-    if (backup.resticSnapshotId) {
+    if (backup.resticSnapshotId && !resticAlreadyRemoved) {
       if (!options.removeRestic) {
         allArtifactsSelected = false;
       } else {
@@ -234,6 +235,16 @@ export class BackupArtifactCleanupService {
       );
     }
 
+    const resticRemoved = options.removeRestic
+      ? await this.removeSiteResticSnapshotsInBatches(
+          siteId,
+          siteName,
+          backups,
+          options.strict,
+          storageCache,
+        )
+      : new Set<string>();
+
     for (const backup of backups) {
       const cleanup = await this.cleanupBackupArtifacts(
         backup,
@@ -241,6 +252,7 @@ export class BackupArtifactCleanupService {
         options,
         storageCache,
         false,
+        resticRemoved.has(backup.id),
       );
       if (!cleanup.allArtifactsSelected) continue;
       await this.prisma.backup.delete({ where: { id: backup.id } });
@@ -248,5 +260,62 @@ export class BackupArtifactCleanupService {
     }
 
     return { backups: backups.length, removedRecords };
+  }
+
+  /**
+   * Restic-снапшоты сайта удаляем пачкой на каждое хранилище: один forget по
+   * всем ID и один prune. Поштучный restic:delete-snapshot делает prune на
+   * КАЖДЫЙ снапшот — на сотне снапшотов в S3 удаление сайта не укладывалось
+   * в дедлайн операции. Возвращает id бэкапов, чьи снапшоты уже удалены.
+   */
+  private async removeSiteResticSnapshotsInBatches(
+    siteId: string,
+    siteName: string,
+    backups: BackupArtifactRow[],
+    strict: boolean,
+    storageCache: Map<string, BackupAgentStorage>,
+  ): Promise<Set<string>> {
+    const groups = new Map<string, BackupArtifactRow[]>();
+    for (const backup of backups) {
+      // Legacy-бэкапы без storageLocation остаются на поштучном пути.
+      const locationId = backup.storageLocationId || backup.storageLocation?.id;
+      if (!backup.resticSnapshotId || !locationId) continue;
+      const group = groups.get(locationId) ?? [];
+      group.push(backup);
+      groups.set(locationId, group);
+    }
+
+    const removed = new Set<string>();
+    for (const [locationId, group] of groups) {
+      const ok = await this.step(
+        siteId,
+        `Restic snapshots (${locationId})`,
+        strict,
+        async () => {
+          if (!this.agentRelay.isAgentConnected()) {
+            throw new Error('Agent is offline');
+          }
+          const storage = await this.storageForAgent(group[0], storageCache);
+          if (!storage?.resticPassword) {
+            throw new Error('Restic storage credentials are unavailable');
+          }
+          return this.agentRelay.emitToAgent(
+            'restic:delete-snapshots',
+            {
+              siteName,
+              snapshotIds: group.map((backup) => backup.resticSnapshotId),
+              storage: {
+                type: storage.type,
+                config: storage.config,
+                password: storage.resticPassword,
+              },
+            },
+            RESTIC_RETENTION_TIMEOUT_MS,
+          );
+        },
+      );
+      if (ok) group.forEach((backup) => removed.add(backup.id));
+    }
+    return removed;
   }
 }

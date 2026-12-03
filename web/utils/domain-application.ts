@@ -97,7 +97,7 @@ export const ALL_DB_ENGINES: DbEngineOption[] = [
 ];
 
 const DOMAIN_PATTERN =
-  /^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/;
+  /^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+(?:[a-zA-Z]{2,63}|xn--[a-zA-Z0-9-]{1,59})$/;
 const FILES_PATTERN = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
 
 interface CreateDraftOptions {
@@ -195,8 +195,22 @@ export function dbTypeLabel(application: DomainApplicationDraft): string {
   return application.dbType === 'MARIADB' ? 'MariaDB' : 'PostgreSQL';
 }
 
+/**
+ * Кириллический домен (`сайт.рф`) → punycode (`xn--80aswg.xn--p1ai`) средствами
+ * браузера. API делает ту же нормализацию, здесь — только чтобы не резать ввод.
+ */
+export function toAsciiDomain(value: string): string {
+  const domain = value.trim().toLowerCase();
+  if (/^[\x00-\x7F]*$/.test(domain)) return domain;
+  try {
+    return new URL(`http://${domain}`).hostname;
+  } catch {
+    return domain;
+  }
+}
+
 export function isDomainValid(value: string): boolean {
-  return DOMAIN_PATTERN.test(value.trim().toLowerCase());
+  return DOMAIN_PATTERN.test(toAsciiDomain(value));
 }
 
 export function isFilesRelPathValid(value: string): boolean {

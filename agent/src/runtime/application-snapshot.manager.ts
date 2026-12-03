@@ -499,6 +499,45 @@ export class ApplicationSnapshotManager {
     }
   }
 
+  /**
+   * После того как сайт удалён из БД панели, его корень в `.meowbox-trash`
+   * больше не нужен для отката. Удаляем корзину этой операции и корзины
+   * прошлых упавших попыток удаления того же сайта (`<name>-<uuid>[-files]`).
+   */
+  async purgeSiteRootTrash(params: {
+    operationId: string;
+    rootPath: string;
+  }): Promise<{ success: boolean; removed?: string[]; error?: string }> {
+    try {
+      this.validateOperationId(params.operationId);
+      const root = this.validateSiteRoot(params.rootPath);
+      if (await this.exists(root)) {
+        throw new Error('Site root still exists; refusing to purge its trash');
+      }
+      const trashDir = path.join(path.dirname(root), '.meowbox-trash');
+      if (!(await this.exists(trashDir))) return { success: true, removed: [] };
+      const realTrashDir = await fsp.realpath(trashDir);
+      if (realTrashDir !== trashDir || !isUnderAllowedSiteRoot(realTrashDir)) {
+        throw new Error('Invalid trash directory or symlink escape');
+      }
+      const name = path.basename(root);
+      const removed: string[] = [];
+      for (const entry of await fsp.readdir(trashDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        if (!entry.name.startsWith(`${name}-`)) continue;
+        // site:remove-files вызывается с operationId `<uuid>-files`.
+        const suffix = entry.name.slice(name.length + 1).replace(/-files$/, '');
+        if (!OPERATION_UUID_RE.test(suffix)) continue;
+        const target = path.join(trashDir, entry.name);
+        await fsp.rm(target, { recursive: true, force: true });
+        removed.push(target);
+      }
+      return { success: true, removed };
+    } catch (error) {
+      return { success: false, error: (error as Error).message };
+    }
+  }
+
   private async resolveRoots(
     rootPath: string,
     filesRelPath: string,

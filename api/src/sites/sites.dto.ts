@@ -16,11 +16,12 @@ import {
   Equals,
   IsUUID,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   SITE_NAME_REGEX,
   SITE_NAME_MESSAGE,
   DOMAIN_REGEX,
+  normalizeDomainInput,
   DOMAIN_MESSAGE,
   DOMAIN_MAX_LENGTH,
   DB_IDENT_REGEX,
@@ -126,6 +127,7 @@ export class DuplicateSiteDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(DOMAIN_MAX_LENGTH)
+  @Transform(({ value }) => normalizeDomainInput(value))
   @Matches(DOMAIN_REGEX, { message: DOMAIN_MESSAGE })
   domain!: string;
 

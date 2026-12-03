@@ -105,6 +105,27 @@ const RETENTION_KEEP_OPTIONS: Array<[keyof RetentionPolicy, string]> = [
   ['keepYearly', '--keep-yearly'],
 ];
 
+/** Сколько ID отдавать одному `restic forget` (ограничение длины argv). */
+const RESTIC_FORGET_BATCH = 100;
+
+/**
+ * `restic forget <id>` для уже забытого снапшота пишет
+ * `Ignoring "<id>": no matching ID found ...` и (в новых версиях) выходит с !=0.
+ * Для удаления это не ошибка — цель уже достигнута.
+ */
+export function onlyMissingSnapshotErrors(stderr: string): boolean {
+  const lines = stderr
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return (
+    lines.length > 0 &&
+    lines.every((line) =>
+      /no matching ID found|^Ignoring "|^unable to find snapshot|^Fatal: (?:no snapshots? found|unable to find)|^could not (?:find|load) snapshot/i.test(line),
+    )
+  );
+}
+
 function appendRetentionPolicyArgs(args: string[], policy: RetentionPolicy): boolean {
   let hasKeepOption = false;
   for (const [key, option] of RETENTION_KEEP_OPTIONS) {
@@ -1530,8 +1551,46 @@ export class ResticExecutor {
         [...base, 'forget', snapshotId, '--no-cache'],
         { env, timeout: 600_000, allowFailure: true },
       );
-      if (r.exitCode !== 0) {
+      if (r.exitCode !== 0 && !onlyMissingSnapshotErrors(r.stderr)) {
         return { success: false, error: r.stderr.substring(0, 500) };
+      }
+      await this.sweepUnreferencedSiteDatabases(base, env, siteName);
+      await this.pruneRepository(base, env);
+      return { success: true };
+    } catch (err) {
+      return { success: false, error: (err as Error).message };
+    }
+  }
+
+  /**
+   * Удалить много снапшотов одного репозитория за один проход: forget пачками
+   * и ОДИН prune в конце. deleteSnapshot() делает prune на каждый снапшот —
+   * при удалении сайта с сотней снапшотов это часы и таймаут операции.
+   * Снапшоты, которых уже нет (их убрала retention), не считаются ошибкой.
+   */
+  async deleteSnapshots(
+    siteName: string,
+    snapshotIds: string[],
+    storage: ResticStorage,
+  ): Promise<{ success: boolean; error?: string }> {
+    try {
+      const ids = [...new Set(snapshotIds)];
+      if (ids.length === 0) return { success: true };
+      if (ids.some((id) => !/^[a-f0-9]{8,64}$/i.test(id))) {
+        return { success: false, error: 'Invalid snapshot id' };
+      }
+      const base = this.buildResticBaseArgs(siteName, storage);
+      const env = this.buildEnv(storage);
+      for (let offset = 0; offset < ids.length; offset += RESTIC_FORGET_BATCH) {
+        const chunk = ids.slice(offset, offset + RESTIC_FORGET_BATCH);
+        const r = await this.executor.execute(
+          'restic',
+          [...base, 'forget', '--no-cache', ...chunk],
+          { env, timeout: 600_000, allowFailure: true },
+        );
+        if (r.exitCode !== 0 && !onlyMissingSnapshotErrors(r.stderr)) {
+          return { success: false, error: r.stderr.substring(0, 500) };
+        }
       }
       await this.sweepUnreferencedSiteDatabases(base, env, siteName);
       await this.pruneRepository(base, env);

@@ -1026,6 +1026,44 @@ export class OperationsService implements OnModuleInit {
     });
   }
 
+  /**
+   * Закрыть операцию, застрявшую в NEEDS_ATTENTION / UNKNOWN_RECOVERY_REQUIRED,
+   * когда оператор явно запускает идемпотентный повтор того же действия
+   * (например повторное удаление сайта). Такие операции держат свои локи
+   * (site + глобальный реестр хостнеймов), а отменить их нельзя — без этого
+   * повтор упирается в «resource is locked» навсегда.
+   */
+  async supersedeAttentionOperation(
+    operationId: string,
+    reason: string,
+  ): Promise<boolean> {
+    return this.withFinalizationTransaction(operationId, async (tx) => {
+      const current = await tx.operation.findUnique({
+        where: { id: operationId },
+        select: { errorMessage: true },
+      });
+      const previous = current?.errorMessage ? `${current.errorMessage}; ` : '';
+      const updated = await tx.operation.updateMany({
+        where: {
+          id: operationId,
+          status: { in: ['NEEDS_ATTENTION', 'UNKNOWN_RECOVERY_REQUIRED'] },
+        },
+        data: {
+          status: 'FAILED',
+          currentStep: null,
+          errorMessage: `${previous}${reason}`.slice(0, 2000),
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          heartbeatAt: null,
+          completedAt: new Date(),
+        },
+      });
+      if (updated.count !== 1) return false;
+      await tx.operationLock.deleteMany({ where: { operationId } });
+      return true;
+    });
+  }
+
   private async withFinalizationTransaction<T>(
     operationId: string,
     callback: (tx: Prisma.TransactionClient) => Promise<T>,

@@ -331,7 +331,7 @@ export class AgentService {
     if (this.rpcHandlers.has(event)) {
       throw new Error(`Duplicate agent RPC handler: ${event}`);
     }
-    if (['restic:forget', 'restic:forget-repository', 'restic:delete-snapshot', 'restic:restore', 'backup:restore'].includes(event)) {
+    if (['restic:forget', 'restic:forget-repository', 'restic:delete-snapshot', 'restic:delete-snapshots', 'restic:restore', 'backup:restore'].includes(event)) {
       const execute = handler;
       const requireIdle = event === 'restic:forget' || event === 'restic:forget-repository';
       handler = (params, cb) => this.backupRuntime.exclusive(() => execute(params, cb), requireIdle);
@@ -1375,6 +1375,16 @@ export class AgentService {
       cb({ success: r.success, error: r.error });
     }, RESTIC_OPS.MAINTENANCE_RPC_TIMEOUT_MS);
 
+    this.safeOn(s, 'restic:delete-snapshots', async (params: {
+      siteName: string;
+      snapshotIds: string[];
+      storage: ResticStorage;
+    }, cb: Callback) => {
+      const ids = Array.isArray(params.snapshotIds) ? params.snapshotIds : [];
+      const r = await this.restic.deleteSnapshots(params.siteName, ids, params.storage);
+      cb({ success: r.success, error: r.error });
+    }, RESTIC_OPS.MAINTENANCE_RPC_TIMEOUT_MS);
+
     this.safeOn(s, 'restic:delete-snapshot', async (params: {
       siteName: string;
       snapshotId: string;
@@ -2410,6 +2420,25 @@ export class AgentService {
           operationId: params.operationId,
         });
       },
+    );
+
+    // После удаления сайта из БД панели — окончательно освобождаем диск.
+    this.safeOn(
+      s,
+      'site:purge-trash',
+      async (
+        params: { operationId: string; rootPath: string },
+        cb: Callback,
+      ) => {
+        const result = await this.applicationSnapshots.purgeSiteRootTrash(params);
+        cb({
+          success: result.success,
+          error: result.error,
+          data: { removed: result.removed ?? [] },
+          operationId: params.operationId,
+        });
+      },
+      600_000,
     );
 
     // -- Site Install --

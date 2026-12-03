@@ -1,3 +1,4 @@
+import { Transform } from 'class-transformer';
 import {
   IsString,
   IsNotEmpty,
@@ -27,6 +28,8 @@ import {
   DOMAIN_MESSAGE,
   DOMAIN_MAX_LENGTH,
   GIT_BRANCH_REGEX,
+  normalizeDomainAliasesInput,
+  normalizeDomainInput,
   MODX_VERSION_REGEX,
   URL_PATH_SEGMENT_REGEX,
 } from '../common/validators/site-names';
@@ -37,10 +40,12 @@ export class CreateSiteDomainDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(DOMAIN_MAX_LENGTH)
+  @Transform(({ value }) => normalizeDomainInput(value))
   @Matches(DOMAIN_REGEX, { message: DOMAIN_MESSAGE })
   domain!: string;
 
   @IsOptional()
+  @Transform(({ value }) => normalizeDomainAliasesInput(value))
   @Validate(SiteAliasesValidator)
   aliases?: Array<string | { domain: string; redirect?: boolean }>;
 
@@ -155,6 +160,7 @@ export class UpdateSiteDomainDto {
   @IsOptional()
   @IsString()
   @MaxLength(DOMAIN_MAX_LENGTH)
+  @Transform(({ value }) => normalizeDomainInput(value))
   @Matches(DOMAIN_REGEX, { message: DOMAIN_MESSAGE })
   domain?: string;
 
@@ -195,6 +201,7 @@ export class UpdateSiteDomainDto {
 
 /** PUT /sites/:id/domains/:domainId/aliases — заменить алиасы домена. */
 export class UpdateSiteDomainAliasesDto {
+  @Transform(({ value }) => normalizeDomainAliasesInput(value))
   @Validate(SiteAliasesValidator)
   aliases!: Array<string | { domain: string; redirect?: boolean }>;
 }

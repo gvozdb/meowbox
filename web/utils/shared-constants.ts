@@ -38,7 +38,7 @@ export const PASSWORD_POLICY = {
 export const SAFE_IDENT_REGEX = /^[a-zA-Z0-9_-]+$/;
 
 /** DNS-имя домена. */
-export const DOMAIN_REGEX = /^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/;
+export const DOMAIN_REGEX = /^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+(?:[a-zA-Z]{2,63}|xn--[a-zA-Z0-9-]{1,59})$/;
 
 export const DEFAULT_SNI_MASKS = [
   'www.google.com',

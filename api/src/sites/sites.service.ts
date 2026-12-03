@@ -81,6 +81,15 @@ const DOMAINS_WITH_SSL = {
   },
 } satisfies Prisma.SiteInclude;
 
+/**
+ * Per-site сервисы, которые надо выключить при удалении сайта (MinIO — отдельно,
+ * по опции removeMinioData). Те же agent-события, что у handler.disableForSite.
+ */
+const SITE_SERVICE_DISABLE_EVENTS: Record<string, string> = {
+  redis: 'redis:site-disable',
+  manticore: 'manticore:site-disable',
+};
+
 // Для MODX оба модуля (PHP + БД) включаются автоматически, вне зависимости от флагов в DTO.
 const MODX_TYPES: string[] = ['MODX_REVO', 'MODX_3'];
 
@@ -1253,6 +1262,19 @@ export class SitesService implements OnModuleInit {
     }));
     let destructiveStarted = false;
     let siteDeleted = false;
+    // Повтор после упавшей попытки: часть файлов/БД уже может быть удалена,
+    // и снапшот (tar корня + дамп БД) на них упадёт — сайт застревал навсегда.
+    const isRetry =
+      (await this.prisma.operation.count({
+        where: {
+          siteId: site.id,
+          type: 'SITE_DELETE',
+          id: { not: context.operationId },
+          status: {
+            in: ['FAILED', 'NEEDS_ATTENTION', 'UNKNOWN_RECOVERY_REQUIRED'],
+          },
+        },
+      })) > 0;
 
     await context.heartbeat('snapshot', 5);
     await this.prisma.siteDomain.updateMany({
@@ -1266,31 +1288,43 @@ export class SitesService implements OnModuleInit {
     try {
       for (const [index, domain] of site.domains.entries()) {
         await context.throwIfCancellationRequested();
-        const snapshot = await this.agentRelay.runAgentJob(
-          {
-            operationId: context.operationId,
-            actionId: 'agent.application.snapshot',
-            step: `snapshot:${domain.id}`,
-            deadlineAt: context.deadlineAt,
-            cancelSafe: true,
-            payload: {
-              operationId: `${context.operationId}-${domain.id}`,
-              siteName: site.name,
-              siteDomainId: domain.id,
-              runtimeKey: domain.runtimeKey,
-              rootPath: site.rootPath,
-              filesRelPath: domain.filesRelPath,
-              databases: domain.databases.map((database) => ({
-                name: database.name,
-                type: database.type,
-              })),
+        try {
+          const snapshot = await this.agentRelay.runAgentJob(
+            {
+              operationId: context.operationId,
+              actionId: 'agent.application.snapshot',
+              step: `snapshot:${domain.id}`,
+              deadlineAt: context.deadlineAt,
+              cancelSafe: true,
+              payload: {
+                operationId: `${context.operationId}-${domain.id}`,
+                siteName: site.name,
+                siteDomainId: domain.id,
+                runtimeKey: domain.runtimeKey,
+                rootPath: site.rootPath,
+                filesRelPath: domain.filesRelPath,
+                databases: domain.databases.map((database) => ({
+                  name: database.name,
+                  type: database.type,
+                })),
+              },
             },
-          },
-          () => context.isCancellationRequested(),
-        ) as { snapshotPath?: unknown } | null;
-        if (typeof snapshot?.snapshotPath !== 'string') {
-          throw new Error(
-            `Snapshot failed for ${domain.domain}: no snapshot produced`,
+            () => context.isCancellationRequested(),
+          ) as { snapshotPath?: unknown } | null;
+          if (typeof snapshot?.snapshotPath !== 'string') {
+            throw new Error(
+              `Snapshot failed for ${domain.domain}: no snapshot produced`,
+            );
+          }
+        } catch (snapshotError) {
+          if (!isRetry || (await context.isCancellationRequested())) {
+            throw snapshotError;
+          }
+          // Прошлая попытка уже начала удалять данные — снимать нечего,
+          // а удаление подтверждено администратором как необратимое.
+          this.logger.warn(
+            `Site ${site.name}: snapshot of ${domain.domain} skipped on delete retry: ` +
+              safeErrorMessage(snapshotError),
           );
         }
         await context.heartbeat(
@@ -1325,6 +1359,10 @@ export class SitesService implements OnModuleInit {
         destructiveStarted = true;
         await this.cleanupMinioTenantBeforeSiteRemoval(site);
       }
+      // Per-site Redis/Manticore работают от имени юзера сайта (User=%i):
+      // без остановки userdel падает, а юниты остаются в автозапуске.
+      destructiveStarted = true;
+      await this.disableSiteServicesBeforeSiteRemoval(site);
       if (opts.removeSslCertificate) {
         destructiveStarted = true;
         for (const domain of site.domains) {
@@ -1433,6 +1471,22 @@ export class SitesService implements OnModuleInit {
       if (opts.removeNginxConfig) {
         await this.regenerateGlobalZones();
       }
+      if (opts.removeFiles) {
+        // site:remove-files только переносит корень в .meowbox-trash (на случай
+        // отката до удаления метаданных). Сайт удалён — освобождаем диск,
+        // включая корзины прошлых упавших попыток.
+        const purged = await this.agentRelay
+          .emitToAgent('site:purge-trash', {
+            operationId: context.operationId,
+            rootPath: site.rootPath,
+          }, 600_000)
+          .catch((error) => ({ success: false, error: safeErrorMessage(error) }));
+        if (!purged.success) {
+          this.logger.warn(
+            `Trash purge for deleted Site ${site.name} failed: ${purged.error}`,
+          );
+        }
+      }
       await this.cleanupDeleteOperationSnapshots(context);
       return { deletedSiteId: site.id, siteName: site.name };
     } catch (error) {
@@ -1538,6 +1592,36 @@ export class SitesService implements OnModuleInit {
         },
       })
       .catch(() => undefined);
+  }
+
+  private async disableSiteServicesBeforeSiteRemoval(site: {
+    id: string;
+    name: string;
+    rootPath: string;
+    systemUser: string | null;
+  }): Promise<void> {
+    const services = await this.prisma.siteService.findMany({
+      where: { siteId: site.id },
+      select: { serviceKey: true },
+    });
+    for (const { serviceKey } of services) {
+      const event = SITE_SERVICE_DISABLE_EVENTS[serviceKey];
+      if (!event) continue;
+      const disabled = await this.agentRelay.emitToAgent(
+        event,
+        {
+          siteName: site.name,
+          systemUser: site.systemUser ?? site.name,
+          rootPath: site.rootPath,
+        },
+        120_000,
+      );
+      if (!disabled.success) {
+        throw new Error(
+          `${serviceKey} cleanup failed: ${disabled.error || 'agent did not confirm cleanup'}`,
+        );
+      }
+    }
   }
 
   /**

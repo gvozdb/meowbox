@@ -2,6 +2,11 @@ import { CommandExecutor } from '../command-executor';
 import { randomBytes } from 'crypto';
 import { promises as fs, constants as fsConstants } from 'fs';
 
+/** Имя юзера сайта: то же правило, что у generateUsername (и useradd). */
+const SITE_USERNAME_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+/** Юзеры сайтов создаются обычным useradd → UID из диапазона обычных юзеров. */
+const MIN_SITE_UID = 1000;
+
 /**
  * Manages per-site Linux system users for process isolation.
  *
@@ -178,10 +183,32 @@ export class SystemUserManager {
    * Does NOT delete home directory (site files managed separately).
    */
   async deleteUser(username: string): Promise<{ success: boolean; error?: string }> {
+    if (!SITE_USERNAME_RE.test(username)) {
+      return { success: false, error: `Invalid site user: ${username}` };
+    }
     const exists = await this.userExists(username);
     if (!exists) {
       return { success: true };
     }
+
+    const uidResult = await this.executor.execute('id', ['-u', username], { allowFailure: true });
+    const uid = Number.parseInt(uidResult.stdout.trim(), 10);
+    if (!Number.isInteger(uid) || uid < MIN_SITE_UID) {
+      return { success: false, error: `Refusing to delete non-site user ${username} (uid ${uidResult.stdout.trim() || '?'})` };
+    }
+
+    // userdel отказывается удалять юзера, у которого есть живые процессы
+    // («user X is currently used by process N»): открытая SFTP/SSH-сессия,
+    // PM2-демон сайта, per-site Redis (User=%i). Раньше удаление сайта падало
+    // на этом шаге уже ПОСЛЕ удаления файлов/БД/nginx — сайт зависал в ERROR.
+    const stopped = await this.terminateUserProcesses(username);
+    if (!stopped.success) {
+      return stopped;
+    }
+
+    // Личный crontab юзера userdel не трогает — без него cron будет писать
+    // ошибки про несуществующего юзера.
+    await this.executor.execute('crontab', ['-r', '-u', username], { allowFailure: true }).catch(() => {});
 
     // gpasswd может вернуть !=0 если юзер не в группе — это норма.
     await this.executor.execute('gpasswd', ['-d', 'www-data', username], { allowFailure: true }).catch(() => {});
@@ -193,6 +220,57 @@ export class SystemUserManager {
     }
 
     return { success: true };
+  }
+
+  /**
+   * Остановить всё, что работает от имени юзера сайта, перед userdel:
+   * PM2-демон (systemd pm2@<user>), SFTP/SSH-сессии, cron-задачи, воркеры.
+   * Сначала SIGTERM, потом SIGKILL; успех только когда процессов не осталось.
+   */
+  async terminateUserProcesses(
+    username: string,
+    opts: { termWaitMs?: number; killWaitMs?: number; pollMs?: number } = {},
+  ): Promise<{ success: boolean; error?: string }> {
+    const termWaitMs = opts.termWaitMs ?? 10_000;
+    const killWaitMs = opts.killWaitMs ?? 5_000;
+    const pollMs = opts.pollMs ?? 250;
+
+    // pm2@<user> с Restart= поднимет демона обратно после kill — гасим юнит.
+    await this.executor
+      .execute('systemctl', ['disable', '--now', `pm2@${username}`], { allowFailure: true, timeout: 60_000 })
+      .catch(() => {});
+
+    if ((await this.userPids(username)).length === 0) return { success: true };
+
+    await this.executor.execute('pkill', ['-TERM', '-u', username], { allowFailure: true });
+    if (await this.waitForNoProcesses(username, termWaitMs, pollMs)) return { success: true };
+
+    await this.executor.execute('pkill', ['-KILL', '-u', username], { allowFailure: true });
+    if (await this.waitForNoProcesses(username, killWaitMs, pollMs)) return { success: true };
+
+    const left = await this.userPids(username);
+    return {
+      success: false,
+      error: `Processes of ${username} are still running after SIGKILL: ${left.slice(0, 20).join(', ')}`,
+    };
+  }
+
+  private async userPids(username: string): Promise<number[]> {
+    const result = await this.executor.execute('ps', ['-u', username, '-o', 'pid='], { allowFailure: true });
+    // ps -u <user> выходит с 1, если процессов нет.
+    return result.stdout
+      .split('\n')
+      .map((line) => Number.parseInt(line.trim(), 10))
+      .filter((pid) => Number.isInteger(pid) && pid > 0);
+  }
+
+  private async waitForNoProcesses(username: string, timeoutMs: number, pollMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      if ((await this.userPids(username)).length === 0) return true;
+      if (Date.now() >= deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+    }
   }
 
   /**

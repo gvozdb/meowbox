@@ -1,3 +1,5 @@
+import { domainToASCII } from 'node:url';
+
 /**
  * Единый источник истины для валидации имён сайтов/доменов/БД.
  *
@@ -20,8 +22,32 @@ export const SITE_NAME_MESSAGE =
  * использования в class-validator без @meowbox/shared import'а в DTO.
  */
 export const DOMAIN_REGEX =
-  /^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/;
+  /^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+(?:[a-zA-Z]{2,63}|xn--[a-zA-Z0-9-]{1,59})$/;
 export const DOMAIN_MESSAGE = 'Invalid domain format';
+
+/**
+ * IDN: `сайт.рф` → `xn--80aswg.xn--p1ai`. nginx/certbot/DNS работают только
+ * с ASCII-формой, поэтому кириллический ввод приводим к punycode ДО
+ * валидации. ASCII-значения не трогаем (поведение как раньше).
+ */
+export function normalizeDomainInput(value: unknown): unknown {
+  if (typeof value !== 'string' || /^[\x00-\x7F]*$/.test(value)) return value;
+  const ascii = domainToASCII(value.trim().replace(/\.$/, ''));
+  return ascii || value;
+}
+
+/** То же для списка алиасов: строки и объекты `{ domain, redirect }`. */
+export function normalizeDomainAliasesInput(value: unknown): unknown {
+  if (!Array.isArray(value)) return value;
+  return value.map((item) => {
+    if (typeof item === 'string') return normalizeDomainInput(item);
+    if (item && typeof item === 'object' && 'domain' in item) {
+      const alias = item as Record<string, unknown>;
+      return { ...alias, domain: normalizeDomainInput(alias.domain) };
+    }
+    return item;
+  });
+}
 export const DOMAIN_MAX_LENGTH = 253;
 
 /** Имя БД / имя БД-юзера (mysql/postgres identifier-safe). */

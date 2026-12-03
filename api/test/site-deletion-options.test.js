@@ -97,7 +97,9 @@ test('site deletion executes only selected runtime artifacts', async () => {
       findUnique: async () => {
         throw new Error('MinIO cleanup must not run when removeMinioData is false');
       },
+      findMany: async () => [],
     },
+    operation: { count: async () => 0 },
   };
   prisma.$transaction = async (callback) => callback(prisma);
 
@@ -162,8 +164,9 @@ test('site deletion executes only selected runtime artifacts', async () => {
   });
   assert.deepEqual(
     events.map(([event]) => event),
-    ['site:remove-files'],
+    ['site:remove-files', 'site:purge-trash'],
   );
+  assert.deepEqual(events[1][1], { operationId, rootPath: site.rootPath });
   assert.deepEqual(
     jobs.map(({ actionId }) => actionId),
     [
@@ -211,6 +214,7 @@ test('site deletion restores domain status and cleans snapshots when snapshot cr
           return { count: 1 };
         },
       },
+      operation: { count: async () => 0 },
     },
     {
       isAgentConnected: () => true,
@@ -279,6 +283,110 @@ test('site deletion restores domain status and cleans snapshots when snapshot cr
       },
     },
   ]);
+});
+
+test('site deletion retry skips impossible snapshots and stops site services before userdel', async () => {
+  const operationId = '70000000-0000-4000-8000-000000000007';
+  const events = [];
+  const deleted = [];
+  const site = {
+    id: 'site-1',
+    userId: 'user-1',
+    name: 'demo',
+    rootPath: '/var/www/demo',
+    systemUser: 'demo',
+    domains: [
+      {
+        id: 'domain-1',
+        domain: 'demo.test',
+        position: 0,
+        appStatus: 'ERROR',
+        appErrorMessage: 'System user cleanup failed',
+        filesRelPath: 'www',
+        runtimeKey: 'runtime-1',
+        phpVersion: null,
+        sslCertificate: null,
+        databases: [],
+      },
+    ],
+  };
+  const prisma = {
+    site: {
+      findUnique: async () => site,
+      delete: async ({ where }) => deleted.push(where.id),
+    },
+    siteDomain: { updateMany: async () => ({ count: 1 }), findMany: async () => [] },
+    database: { deleteMany: async () => ({ count: 0 }) },
+    siteService: {
+      findMany: async () => [{ serviceKey: 'redis' }, { serviceKey: 'minio' }],
+      findUnique: async () => null,
+    },
+    operation: {
+      count: async ({ where }) => {
+        assert.equal(where.siteId, site.id);
+        assert.deepEqual(where.id, { not: operationId });
+        return 1;
+      },
+    },
+  };
+  prisma.$transaction = async (callback) => callback(prisma);
+  const service = new SitesService(
+    prisma,
+    {
+      isAgentConnected: () => true,
+      runAgentJob: async (input) => {
+        if (input.actionId === 'agent.application.snapshot') {
+          throw new Error('Site root is missing');
+        }
+        return { removed: 0 };
+      },
+      emitToAgent: async (event, payload) => {
+        events.push([event, payload]);
+        return { success: true };
+      },
+    },
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    { cleanupSiteBackupArtifacts: async () => ({ backups: 0, removedRecords: 0 }) },
+  );
+
+  await service.executeDelete(
+    site.id,
+    {
+      confirmSiteName: site.name,
+      confirmDataDeletion: true,
+      ...Object.fromEntries(Object.keys(cleanupFlags).map((key) => [key, false])),
+      removeFiles: true,
+      removeSystemUser: true,
+    },
+    {
+      operationId,
+      attempt: 1,
+      recovering: false,
+      deadlineAt: new Date(Date.now() + 60_000),
+      actor: { kind: 'OPERATOR', userId: site.userId, role: 'ADMIN' },
+      heartbeat: async () => undefined,
+      isCancellationRequested: async () => false,
+      throwIfCancellationRequested: async () => undefined,
+    },
+  );
+
+  assert.deepEqual(events.map(([event]) => event), [
+    'redis:site-disable',
+    'site:remove-files',
+    'user:delete',
+    'site:purge-trash',
+  ]);
+  assert.deepEqual(events[0][1], {
+    siteName: 'demo',
+    systemUser: 'demo',
+    rootPath: '/var/www/demo',
+  });
+  assert.deepEqual(deleted, [site.id]);
 });
 
 test('MinIO tenant cleanup is called only by an explicit removal choice', async () => {
@@ -400,4 +508,64 @@ test('backup cleanup removes selected artifact classes and preserves unchecked R
   assert.deepEqual(cleanedExports, ['local-1', 'restic-1', 'remote-1']);
   assert.deepEqual(deletedRecords, ['local-1', 'remote-1']);
   assert.deepEqual(result, { backups: 3, removedRecords: 2 });
+});
+
+test('site backup cleanup deletes Restic snapshots in one batch per storage', async () => {
+  const events = [];
+  const deletedRecords = [];
+  const restic = (id, snapshot, location) => ({
+    id,
+    engine: 'RESTIC',
+    filePath: '',
+    storageType: null,
+    resticSnapshotId: snapshot,
+    storageLocationId: location,
+    storageLocation: { id: location, type: 'S3' },
+    config: null,
+  });
+  const backups = [
+    restic('b1', 'aaaaaaaa01', 'loc-a'),
+    restic('b2', 'aaaaaaaa02', 'loc-a'),
+    restic('b3', 'bbbbbbbb01', 'loc-b'),
+  ];
+  const service = new BackupArtifactCleanupService(
+    {
+      backup: {
+        findMany: async () => backups,
+        delete: async ({ where }) => deletedRecords.push(where.id),
+      },
+    },
+    {
+      isAgentConnected: () => true,
+      emitToAgent: async (event, payload) => {
+        events.push([event, payload]);
+        return { success: true };
+      },
+    },
+    {
+      getFullConfigForAgent: async (id) => ({
+        id,
+        type: 'S3',
+        config: { bucket: id },
+        resticPassword: 'password',
+      }),
+    },
+    { cleanupArtifactsForBackups: async () => undefined },
+  );
+
+  await service.cleanupSiteBackupArtifacts('site-1', 'demo', {
+    removeLocal: true,
+    removeRestic: true,
+    removeRemote: true,
+    strict: true,
+  });
+
+  assert.deepEqual(
+    events.map(([event, payload]) => [event, payload.snapshotIds, payload.storage.config.bucket]),
+    [
+      ['restic:delete-snapshots', ['aaaaaaaa01', 'aaaaaaaa02'], 'loc-a'],
+      ['restic:delete-snapshots', ['bbbbbbbb01'], 'loc-b'],
+    ],
+  );
+  assert.deepEqual(deletedRecords, ['b1', 'b2', 'b3']);
 });

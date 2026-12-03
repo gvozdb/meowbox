@@ -62,7 +62,7 @@ export const SAFE_IDENT_REGEX = /^[a-zA-Z0-9_-]+$/;
 export const SITE_NAME_REGEX = /^[a-z][a-z0-9_-]{0,31}$/;
 
 /** Regex для DNS-имени домена. */
-export const DOMAIN_REGEX = /^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/;
+export const DOMAIN_REGEX = /^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+(?:[a-zA-Z]{2,63}|xn--[a-zA-Z0-9-]{1,59})$/;
 
 /**
  * Cron-расписание — ровно 5 полей, разделители ТОЛЬКО пробел/табуляция.

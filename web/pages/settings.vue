@@ -2062,7 +2062,7 @@ const accessLive = reactive<AccessLive>({
 });
 const accessOriginalDomain = ref<string | null>(null);
 const accessDefaultEmail = ref<string | null>(null);
-const PANEL_DOMAIN_RE = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
+const PANEL_DOMAIN_RE = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
 const isRemotePanelAccess = computed(() => !serverStore.isLocal);
 const isFederatedRemotePanelAccess = computed(() =>
   isRemotePanelAccess.value && serverStore.currentServer?.federation === true,

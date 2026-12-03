@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../common/prisma.service';
 import { OperationAdmissionService } from '../operations/operation-admission.service';
+import { OperationsService } from '../operations/operations.service';
 import {
   OperationFailedError,
   OperationNeedsAttentionError,
@@ -104,6 +105,7 @@ export class SiteDeleteOperationsService
     private readonly sites: SitesService,
     private readonly admission: OperationAdmissionService,
     private readonly worker: OperationsWorkerService,
+    private readonly operations: OperationsService,
   ) {}
 
   onModuleInit(): void {
@@ -155,7 +157,32 @@ export class SiteDeleteOperationsService
       actor.role,
       request.options,
     );
+    await this.supersedeStuckDeletes(request.siteId);
     return admit();
+  }
+
+  /**
+   * Прошлое удаление этого сайта могло упасть посреди деструктивных шагов
+   * (NEEDS_ATTENTION) — тогда оно навсегда держит site-лок и глобальный лок
+   * реестра хостнеймов, а отмена таких операций запрещена. Явный повтор
+   * удаления администратором и есть «ручная реконсиляция»: шаги удаления
+   * идемпотентны, поэтому закрываем зависшие попытки и пускаем новую.
+   */
+  private async supersedeStuckDeletes(siteId: string): Promise<void> {
+    const stuck = await this.prisma.operation.findMany({
+      where: {
+        siteId,
+        type: 'SITE_DELETE',
+        status: { in: ['NEEDS_ATTENTION', 'UNKNOWN_RECOVERY_REQUIRED'] },
+      },
+      select: { id: true },
+    });
+    for (const operation of stuck) {
+      await this.operations.supersedeAttentionOperation(
+        operation.id,
+        'Superseded by a new site deletion attempt',
+      );
+    }
   }
 
   private async execute(
