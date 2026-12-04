@@ -77,7 +77,7 @@ test('Yandex timeout and authentication failure retain an unsuccessful result', 
 
 test('Yandex missing credentials make no network request', async (t) => {
   const requests = stubFetch(t, []);
-  assert.equal((await del(undefined)).success, false);
+  assert.equal((await deleteYandexDiskBackup(ARCHIVE, undefined, FOLDER)).success, false);
   assert.equal(requests.length, 0);
 });
 
