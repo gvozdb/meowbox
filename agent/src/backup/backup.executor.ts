@@ -19,6 +19,11 @@ import {
 import { normalizeRestoreIncludePaths } from '@meowbox/shared';
 import { deleteYandexDiskBackup } from './yandex-disk-delete';
 import { assertRemoteBackupArchive } from './remote-backup-path';
+import {
+  moveYandexDiskFile,
+  removeYandexDiskStagingFile,
+  yandexDiskStagingPath,
+} from './yandex-disk-upload';
 
 interface BackupParams {
   backupId: string;
@@ -831,17 +836,30 @@ export class BackupExecutor {
 
     const remoteFolderPath = config.remotePath || BACKUP_HOSTS.REMOTE_ROOT;
     const remoteFilePath = `${remoteFolderPath}/${fileName}`;
+    // Archive names get throttled to ~128 KiB/s by Yandex Disk: upload under
+    // a neutral name and rename once the upload is complete.
+    const stagingPath = yandexDiskStagingPath(remoteFilePath);
 
-    // Step 1: Create folder if needed
-    await this.yandexDiskRequest('PUT', `/v1/disk/resources?path=${encodeURIComponent(remoteFolderPath)}`, oauthToken);
-
-    // Step 2: Get upload URL
-    const uploadUrl = await this.yandexDiskGetUploadUrl(remoteFilePath, oauthToken);
-
-    // Step 3: Upload file
-    await this.uploadFileToUrl(uploadUrl, filePath);
+    await this.yandexDiskEnsureFolder(remoteFolderPath, oauthToken);
+    try {
+      const uploadUrl = await this.yandexDiskGetUploadUrl(stagingPath, oauthToken);
+      await this.uploadFileToUrl(uploadUrl, filePath);
+      await moveYandexDiskFile(stagingPath, remoteFilePath, oauthToken);
+    } catch (error) {
+      await removeYandexDiskStagingFile(stagingPath, oauthToken);
+      throw error;
+    }
 
     return `yandex-disk:${remoteFilePath}`;
+  }
+
+  /** Creates every missing level of the backup folder (PUT creates one level only). */
+  private async yandexDiskEnsureFolder(folder: string, token: string): Promise<void> {
+    let current = '';
+    for (const part of folder.replace(/^disk:/, '').split('/').filter(Boolean)) {
+      current += `/${part}`;
+      await this.yandexDiskRequest('PUT', `/v1/disk/resources?path=${encodeURIComponent(current)}`, token);
+    }
   }
 
   private yandexDiskRequest(method: string, path: string, token: string): Promise<string> {
@@ -1066,7 +1084,7 @@ export class BackupExecutor {
         method: 'PUT',
         headers: {
           'Content-Length': stats.size,
-          'Content-Type': 'application/gzip',
+          'Content-Type': 'application/octet-stream',
         },
       }, (res) => {
         res.on('data', () => {});
