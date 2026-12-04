@@ -109,6 +109,22 @@ const RETENTION_KEEP_OPTIONS: Array<[keyof RetentionPolicy, string]> = [
 const RESTIC_FORGET_BATCH = 100;
 
 /**
+ * Read-only repository queries. Some S3 providers answer single requests in
+ * 10+ seconds, so these get minutes, still inside the panel's 5-minute
+ * operation deadline.
+ */
+export const RESTIC_READ_TIMEOUT_MS = 240_000;
+
+/** restic's answers for a location without a repository. */
+export const RESTIC_REPO_MISSING_RE =
+  /config file does not exist|unable to open config file|Is there a repository at the following location|not contain a repository/i;
+
+function resticFailure(what: string, result: { exitCode: number; stderr: string }): string {
+  if (result.exitCode === 124) return `restic ${what} timed out: the storage did not answer in time`;
+  return result.stderr.trim().substring(0, 500) || `restic ${what} failed (exit ${result.exitCode})`;
+}
+
+/**
  * `restic forget <id>` для уже забытого снапшота пишет
  * `Ignoring "<id>": no matching ID found ...` и (в новых версиях) выходит с !=0.
  * Для удаления это не ошибка — цель уже достигнута.
@@ -342,11 +358,11 @@ export class ResticExecutor {
     const base = this.buildResticBaseArgs(siteName, storage);
     const env = this.buildEnv(storage);
 
-    // Проверка: snapshots --json требует инициализированную репу; exit 0 → есть
+    // Проверка: cat config требует инициализированную репу; exit 0 → есть
     const check = await this.executor.execute(
       'restic',
-      [...base, 'snapshots', '--json', '--no-lock'],
-      { env, timeout: 30_000, allowFailure: true },
+      [...base, 'cat', 'config', '--no-lock'],
+      { env, timeout: RESTIC_READ_TIMEOUT_MS, allowFailure: true },
     );
 
     if (check.exitCode === 0) {
@@ -356,13 +372,14 @@ export class ResticExecutor {
       return { success: true };
     }
 
-    // Если репа не инициализирована — restic печатает "unable to open config file" или "does not exist"
-    const notInit =
-      /config file does not exist|unable to open config file|Is there a repository at the following location|wrong password|not contain a repository/i.test(
-        check.stderr,
-      );
-    if (!notInit && check.stderr.includes('wrong password')) {
+    if (/wrong password/i.test(check.stderr)) {
       return { success: false, error: 'Неверный пароль репозитория Restic' };
+    }
+    // Init only when restic says there is no repository. A slow or failing
+    // storage (timeouts are common on some S3 providers) must not be taken
+    // for a missing repository.
+    if (!RESTIC_REPO_MISSING_RE.test(check.stderr)) {
+      return { success: false, error: resticFailure('repository check', check) };
     }
 
     // Инициализируем
@@ -777,20 +794,22 @@ export class ResticExecutor {
     storage: ResticStorage,
   ): Promise<{ success: boolean; snapshots?: ResticSnapshot[]; error?: string }> {
     try {
-      const ensure = await this.ensureRepoInit(siteName, storage);
-      if (!ensure.success) {
-        return { success: false, error: ensure.error };
-      }
       const base = this.buildResticBaseArgs(siteName, storage);
       const env = this.buildEnv(storage);
 
+      // Read-only listing: one restic run without the repository lock. The
+      // former init check, stale-lock cleanup and locked listing were three
+      // runs, which took minutes on S3 providers with slow requests.
       const r = await this.executor.execute(
         'restic',
-        [...base, 'snapshots', '--json', '--tag', `site:${siteName}`],
-        { env, timeout: 60_000, allowFailure: true },
+        [...base, 'snapshots', '--json', '--no-lock', '--tag', `site:${siteName}`],
+        { env, timeout: RESTIC_READ_TIMEOUT_MS, allowFailure: true },
       );
       if (r.exitCode !== 0) {
-        return { success: false, error: r.stderr.substring(0, 500) };
+        if (!/wrong password/i.test(r.stderr) && RESTIC_REPO_MISSING_RE.test(r.stderr)) {
+          return { success: true, snapshots: [] };
+        }
+        return { success: false, error: resticFailure('snapshots', r) };
       }
       const snapshots = JSON.parse(r.stdout) as ResticSnapshot[];
       return { success: true, snapshots };

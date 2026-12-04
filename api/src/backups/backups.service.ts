@@ -98,6 +98,9 @@ export interface UnifiedBackupRow {
 
 // Агент принимает `storage` только для LOCAL/S3 (остальные — не поддерживаются Restic'ом).
 const RESTIC_COMPATIBLE = new Set(['LOCAL', 'S3']);
+// The agent gives a snapshot listing up to 4 minutes (slow S3 providers);
+// retention must not abandon its inventory before that.
+const RESTIC_INVENTORY_TIMEOUT_MS = 270_000;
 
 interface LocationFull {
   id: string;
@@ -911,7 +914,7 @@ export class BackupsService {
     const before = await this.agentRelay.emitToAgent<{ success?: boolean; snapshots?: unknown }>(
       'restic:snapshots',
       { siteName: b.site.name, storage: { type: loc.type, config: loc.config, password: loc.resticPassword } },
-      60_000,
+      RESTIC_INVENTORY_TIMEOUT_MS,
     );
     if (before.success !== true ||
       (before.data?.success !== undefined && before.data.success !== true) ||
@@ -948,7 +951,7 @@ export class BackupsService {
         siteName: b.site.name,
         storage: { type: loc.type, config: loc.config, password: loc.resticPassword },
       },
-      60_000,
+      RESTIC_INVENTORY_TIMEOUT_MS,
     );
     const snapshots = listRes?.data?.snapshots;
     if (
