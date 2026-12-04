@@ -31,6 +31,47 @@ function validOperationUrl(href: unknown, method: unknown, origin: string): URL 
   return url;
 }
 
+/**
+ * Waits until the uploaded file is present with the expected size. Yandex
+ * Disk may answer a large upload with 202 (accepted, not yet stored) or keep
+ * the response pending for many minutes after the body was received.
+ */
+export async function waitForYandexDiskFile(
+  remotePath: string,
+  expectedSize: number,
+  token: string,
+  { timeoutMs = 45 * 60_000, pollMs = 10_000 } = {},
+): Promise<void> {
+  const url = `https://${BACKUP_HOSTS.YANDEX_DISK_API}/v1/disk/resources?path=${encodeURIComponent(remotePath)}&fields=type,size`;
+  const deadline = Date.now() + timeoutMs;
+  let last = 'not found';
+  while (true) {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `OAuth ${token}` },
+      redirect: 'error',
+      signal: AbortSignal.timeout(30_000),
+    }).catch((error: Error) => error);
+    if (response instanceof Error) {
+      last = response.message;
+    } else if (response.ok) {
+      const info = await response.json() as { type?: unknown; size?: unknown };
+      if (info?.type === 'file' && info.size === expectedSize) return;
+      last = `type ${String(info?.type)}, size ${String(info?.size)} of ${expectedSize}`;
+    } else {
+      await response.body?.cancel();
+      if (response.status !== 404 && response.status !== 429 && response.status < 500) {
+        throw new Error(`Yandex Disk upload check failed (HTTP ${response.status})`);
+      }
+      last = `HTTP ${response.status}`;
+    }
+    if (Date.now() + pollMs > deadline) {
+      throw new Error(`Yandex Disk did not confirm the uploaded file (${last})`);
+    }
+    await sleep(pollMs);
+  }
+}
+
 /** Renames an uploaded staging file to its final name; never overwrites. */
 export async function moveYandexDiskFile(from: string, to: string, token: string): Promise<void> {
   const origin = `https://${BACKUP_HOSTS.YANDEX_DISK_API}`;

@@ -22,6 +22,7 @@ import { assertRemoteBackupArchive } from './remote-backup-path';
 import {
   moveYandexDiskFile,
   removeYandexDiskStagingFile,
+  waitForYandexDiskFile,
   yandexDiskStagingPath,
 } from './yandex-disk-upload';
 
@@ -843,7 +844,14 @@ export class BackupExecutor {
     await this.yandexDiskEnsureFolder(remoteFolderPath, oauthToken);
     try {
       const uploadUrl = await this.yandexDiskGetUploadUrl(stagingPath, oauthToken);
-      await this.uploadFileToUrl(uploadUrl, filePath);
+      try {
+        await this.uploadFileToUrl(uploadUrl, filePath);
+      } catch (error) {
+        // Once the whole body is sent, Yandex may still be storing a large
+        // file and answer late or not at all: the check below decides.
+        if (!(error as { bodySent?: boolean }).bodySent) throw error;
+      }
+      await waitForYandexDiskFile(stagingPath, fs.statSync(filePath).size, oauthToken);
       await moveYandexDiskFile(stagingPath, remoteFilePath, oauthToken);
     } catch (error) {
       await removeYandexDiskStagingFile(stagingPath, oauthToken);
@@ -1077,6 +1085,9 @@ export class BackupExecutor {
       const protocol = https;
       const fileStream = fs.createReadStream(filePath);
       const stats = fs.statSync(filePath);
+      // Errors after the whole body was written are flagged so the caller can
+      // check whether the server stored the file anyway.
+      let bodySent = false;
 
       const req = protocol.request({
         hostname: url.hostname,
@@ -1097,8 +1108,12 @@ export class BackupExecutor {
         });
       });
 
-      req.on('error', reject);
-      req.setTimeout(600000, () => { req.destroy(new Error('Upload timeout')); });
+      req.on('finish', () => { bodySent = true; });
+      req.on('error', (error) => reject(Object.assign(error, { bodySent })));
+      fileStream.on('error', (error) => req.destroy(error));
+      req.setTimeout(600000, () => {
+        req.destroy(new Error(bodySent ? 'Upload response timeout' : 'Upload timeout'));
+      });
       fileStream.pipe(req);
     });
   }

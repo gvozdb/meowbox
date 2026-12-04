@@ -8,6 +8,7 @@ const test = require('node:test');
 const {
   moveYandexDiskFile,
   removeYandexDiskStagingFile,
+  waitForYandexDiskFile,
   yandexDiskStagingPath,
 } = require('../src/backup/yandex-disk-upload');
 const { BACKUP_HOSTS } = require('../src/config');
@@ -107,7 +108,7 @@ test('upload goes to the staging name and is renamed to the archive name', async
   });
   const uploads = [];
   t.mock.method(executor, 'uploadFileToUrl', async (url, file) => { uploads.push([url, file]); });
-  const requests = stubFetch(t, [new Response(null, { status: 201 })]);
+  const requests = stubFetch(t, [json({ type: 'file', size: 4 }), new Response(null, { status: 201 })]);
 
   const result = await executor.uploadToYandexDisk(local, path.posix.basename(ARCHIVE), {
     oauthToken: 'test-token', remotePath: FOLDER,
@@ -120,7 +121,54 @@ test('upload goes to the staging name and is renamed to the archive name', async
     `GET /v1/disk/resources/upload?path=${STAGING}&overwrite=true`,
   ]);
   assert.deepEqual(uploads, [['https://uploader.test/put', local]]);
-  assert.equal(new URL(requests[0].url).searchParams.get('path'), ARCHIVE);
+  assert.deepEqual(requests.map((r) => r.options.method), ['GET', 'POST']);
+  assert.equal(new URL(requests[0].url).searchParams.get('path'), STAGING);
+  assert.equal(new URL(requests[1].url).searchParams.get('path'), ARCHIVE);
+});
+
+test('upload check waits for the exact size and accepts late storage', async (t) => {
+  const requests = stubFetch(t, [
+    new Response(null, { status: 404 }),
+    new Response(null, { status: 503 }),
+    json({ type: 'file', size: 10 }),
+    json({ type: 'file', size: 42 }),
+  ]);
+  await waitForYandexDiskFile(STAGING, 42, 'test-token', { timeoutMs: 1000, pollMs: 1 });
+  assert.equal(requests.length, 4);
+  assert.equal(requests[0].options.redirect, 'error');
+});
+
+test('upload check fails on timeout, wrong type or authentication error', async (t) => {
+  stubFetch(t, [
+    ...Array.from({ length: 50 }, () => json({ type: 'file', size: 10 })),
+  ]);
+  await assert.rejects(
+    waitForYandexDiskFile(STAGING, 42, 'test-token', { timeoutMs: 20, pollMs: 5 }),
+    /did not confirm.*size 10 of 42/,
+  );
+  t.mock.restoreAll();
+  stubFetch(t, [new Response(null, { status: 401 })]);
+  await assert.rejects(waitForYandexDiskFile(STAGING, 42, 'test-token', { pollMs: 1 }), /401/);
+});
+
+test('a connection lost after the whole body was sent is settled by the Disk check', async (t) => {
+  const { BackupExecutor } = require('../src/backup/backup.executor');
+  const executor = new BackupExecutor();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yd-upload-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const local = path.join(dir, 'archive.tar.gz');
+  fs.writeFileSync(local, 'data');
+  t.mock.method(executor, 'yandexDiskRequest', async (method) =>
+    method === 'GET' ? JSON.stringify({ href: 'https://uploader.test/put' }) : '');
+  t.mock.method(executor, 'uploadFileToUrl', async () => {
+    throw Object.assign(new Error('Upload response timeout'), { bodySent: true });
+  });
+  const requests = stubFetch(t, [json({ type: 'file', size: 4 }), new Response(null, { status: 201 })]);
+  const result = await executor.uploadToYandexDisk(local, path.posix.basename(ARCHIVE), {
+    oauthToken: 'test-token', remotePath: FOLDER,
+  });
+  assert.equal(result, `yandex-disk:${ARCHIVE}`);
+  assert.deepEqual(requests.map((r) => r.options.method), ['GET', 'POST']);
 });
 
 test('a failed upload removes the staging file and keeps the error', async (t) => {
@@ -139,4 +187,31 @@ test('a failed upload removes the staging file and keeps the error', async (t) =
   );
   assert.deepEqual(requests.map((r) => r.options.method), ['GET', 'DELETE']);
   assert.ok(requests[1].url.includes(encodeURIComponent(STAGING)));
+});
+
+test('upload timeouts say whether the whole body had been sent', async (t) => {
+  const https = require('node:https');
+  const { Writable } = require('node:stream');
+  const { BackupExecutor } = require('../src/backup/backup.executor');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yd-upload-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const local = path.join(dir, 'archive.tar.gz');
+  fs.writeFileSync(local, 'data');
+  let fake;
+  t.mock.method(https, 'request', () => {
+    fake = new Writable({ autoDestroy: false, write(_chunk, _enc, cb) { setTimeout(cb, 20); } });
+    fake.setTimeout = (_ms, cb) => { fake.onTimeout = cb; };
+    return fake;
+  });
+  const executor = new BackupExecutor();
+
+  const early = executor.uploadFileToUrl('https://uploader.test/put', local);
+  await new Promise((r) => setImmediate(r));
+  fake.onTimeout();
+  await assert.rejects(early, (e) => e.message === 'Upload timeout' && e.bodySent === false);
+
+  const late = executor.uploadFileToUrl('https://uploader.test/put', local);
+  await new Promise((r) => fake.on('finish', r));
+  fake.onTimeout();
+  await assert.rejects(late, (e) => e.message === 'Upload response timeout' && e.bodySent === true);
 });
