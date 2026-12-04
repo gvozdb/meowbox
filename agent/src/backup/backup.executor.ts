@@ -80,6 +80,8 @@ export class BackupExecutor {
   async execute(params: BackupParams, onProgress: ProgressFn): Promise<BackupResult> {
     const tempFiles: string[] = [];
     let manifestPath: string | null = null;
+    // A failed run must not leave a multi-gigabyte archive behind.
+    let unfinishedArchive: string | null = null;
     try {
       assertSiteBackupId(params.backupId);
       // Ensure backup dir exists
@@ -90,6 +92,7 @@ export class BackupExecutor {
       const archiveName =
         `${params.siteName}_${typeLabel}_${timestamp}_${params.backupId.slice(0, 8)}.tar.gz`;
       const archivePath = path.join(BACKUP_DIR, archiveName);
+      unfinishedArchive = archivePath;
 
       onProgress(5);
 
@@ -166,6 +169,7 @@ export class BackupExecutor {
       }
 
       onProgress(100);
+      unfinishedArchive = null;
 
       return {
         success: true,
@@ -173,6 +177,9 @@ export class BackupExecutor {
         sizeBytes: Number(stats.size),
       };
     } catch (err: unknown) {
+      if (unfinishedArchive && !params.keepLocalCopy) {
+        try { fs.unlinkSync(unfinishedArchive); } catch { /* ignore */ }
+      }
       return {
         success: false,
         filePath: '',
@@ -204,6 +211,7 @@ export class BackupExecutor {
     },
     onProgress: ProgressFn,
   ): Promise<BackupResult> {
+    let unfinishedArchive: string | null = null;
     try {
       await this.executor.execute('mkdir', ['-p', BACKUP_DIR]);
 
@@ -211,6 +219,7 @@ export class BackupExecutor {
       const safeArchive = params.archiveName.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 60);
       const archiveFileName = `${safeArchive}_${params.scope.toLowerCase()}_${timestamp}.tar.gz`;
       const archivePath = path.join(BACKUP_DIR, archiveFileName);
+      unfinishedArchive = archivePath;
 
       onProgress(10);
 
@@ -239,8 +248,12 @@ export class BackupExecutor {
       }
 
       onProgress(100);
+      unfinishedArchive = null;
       return { success: true, filePath: remotePath, sizeBytes: Number(stats.size) };
     } catch (err) {
+      if (unfinishedArchive) {
+        try { fs.unlinkSync(unfinishedArchive); } catch { /* ignore */ }
+      }
       return {
         success: false,
         filePath: '',
