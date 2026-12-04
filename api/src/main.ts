@@ -176,7 +176,9 @@ async function bootstrap() {
       forbidUnknownValues: true,
       transform: true,
       transformOptions: { enableImplicitConversion: false },
-      disableErrorMessages: process.env.NODE_ENV === 'production',
+      // Validation messages describe the caller's own input; hiding them left
+      // the UI with a bare "Bad Request".
+      disableErrorMessages: false,
     }),
   );
 

@@ -62,3 +62,55 @@ test('unauthorized deletion makes no cloud or metadata writes', async () => {
   await assert.rejects(service.deleteBackup('backup-1', 'someone-else', 'USER'), /Access denied/);
   assert.deepEqual(events, []);
 });
+
+function retentionFixture({ failIds = [] } = {}) {
+  const events = [];
+  const rows = ['new', 'mid', 'old', 'oldest'].map((id) => ({
+    id, engine: 'TAR', filePath: `yandex-disk:/Backups/demo_full_${id}.tar.gz`,
+    storageType: 'YANDEX_DISK', resticSnapshotId: null, storageLocationId: 'storage-1',
+    storageLocation: { id: 'storage-1', type: 'YANDEX_DISK' }, config: null,
+    site: { name: 'demo' }, differentials: [],
+  }));
+  let queries = [];
+  const prisma = {
+    backupConfig: {
+      findMany: async (args) => { queries.push(['configs', args]); return [{ id: 'cfg-1', retention: 2 }]; },
+    },
+    backup: {
+      findMany: async (args) => { queries.push(['backups', args]); return rows.slice(args.skip); },
+      updateMany: (args) => ({ detach: args }),
+      delete: (args) => { events.push(['row-delete', args.where.id]); return { delete: args }; },
+    },
+    $transaction: async () => {},
+  };
+  const cleanup = {
+    cleanupBackupArtifacts: async (backup, siteName, options) => {
+      events.push(['artifacts', backup.id, options]);
+      if (failIds.includes(backup.id)) throw new Error('Cloud refused deletion');
+      return { allArtifactsSelected: true };
+    },
+  };
+  const service = new BackupsService(prisma, {}, {}, {}, {}, {}, cleanup, {}, {});
+  return { service, events, queries: () => queries };
+}
+
+test('TAR retention removes expired archives from storage before their rows', async () => {
+  const { service, events, queries } = retentionFixture();
+  await service.cleanupOldBackups();
+  assert.deepEqual(events.map(([name, id]) => [name, id]), [
+    ['artifacts', 'old'], ['row-delete', 'old'], ['artifacts', 'oldest'], ['row-delete', 'oldest'],
+  ]);
+  assert.deepEqual(events[0][2], { removeLocal: true, removeRestic: true, removeRemote: true, strict: true });
+  const [[, configQuery], [, backupQuery]] = queries();
+  assert.deepEqual(configQuery.where, { enabled: true, engine: { not: 'RESTIC' } });
+  assert.equal(backupQuery.skip, 2);
+  assert.equal(backupQuery.where.status, 'COMPLETED');
+});
+
+test('TAR retention keeps the row when the cloud refuses and continues with the rest', async () => {
+  const { service, events } = retentionFixture({ failIds: ['old'] });
+  await service.cleanupOldBackups();
+  assert.deepEqual(events.map(([name, id]) => [name, id]), [
+    ['artifacts', 'old'], ['artifacts', 'oldest'], ['row-delete', 'oldest'],
+  ]);
+});

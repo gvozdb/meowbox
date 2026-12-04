@@ -27,7 +27,10 @@ import {
 } from '../notifications/notification-digest.service';
 import { StorageLocationsService } from '../storage-locations/storage-locations.service';
 import { PanelSettingsService } from '../panel-settings/panel-settings.service';
-import { BackupArtifactCleanupService } from './backup-artifact-cleanup.service';
+import {
+  BackupArtifactCleanupService,
+  type BackupArtifactRow,
+} from './backup-artifact-cleanup.service';
 import {
   CreateBackupConfigDto,
   TriggerBackupDto,
@@ -2419,6 +2422,15 @@ export class BackupsService {
       throw new ForbiddenException('Access denied');
     }
 
+    return this.removeBackupWithArtifacts(backup);
+  }
+
+  private async removeBackupWithArtifacts(backup: BackupArtifactRow & {
+    site: { name: string };
+    differentials?: Array<{ id: string }>;
+    storageType: string | null;
+  }) {
+    const backupId = backup.id;
     await this.backupArtifacts.cleanupBackupArtifacts(backup, backup.site.name, {
       removeLocal: true,
       removeRestic: true,
@@ -2446,29 +2458,40 @@ export class BackupsService {
   }
 
   async cleanupOldBackups() {
-    // Для TAR — как раньше (по retention count на config)
+    // TAR: keep the newest `retention` completed archives of every config.
+    // Restic retention runs separately (applyResticRetentionIfNeeded).
+    // The archive is removed from its storage before the panel row; when the
+    // storage refuses, the row stays and the next run retries it.
     const configs = await this.prisma.backupConfig.findMany({
-      where: { enabled: true },
-      select: { id: true, engine: true, retention: true },
+      where: { enabled: true, engine: { not: BackupEngine.RESTIC } },
+      select: { id: true, retention: true },
     });
 
     for (const config of configs) {
-      if (config.engine === BackupEngine.RESTIC) {
-        // Restic ретеншн делается в applyResticRetentionIfNeeded после каждого бэкапа
-        continue;
-      }
-      const backups = await this.prisma.backup.findMany({
+      const expired = await this.prisma.backup.findMany({
         where: {
           configId: config.id,
+          engine: { not: BackupEngine.RESTIC },
           status: BackupStatus.COMPLETED,
         },
         orderBy: { createdAt: 'desc' },
-        skip: config.retention,
-        select: { id: true, filePath: true },
+        skip: Math.max(1, config.retention),
+        include: {
+          site: { select: { name: true } },
+          differentials: { select: { id: true } },
+          storageLocation: true,
+          config: { select: { storageType: true, storageConfig: true } },
+        },
       });
 
-      for (const backup of backups) {
-        await this.prisma.backup.delete({ where: { id: backup.id } });
+      for (const backup of expired) {
+        try {
+          await this.removeBackupWithArtifacts(backup);
+        } catch (err) {
+          this.logger.warn(
+            `TAR retention kept backup ${backup.id} of "${backup.site.name}": ${(err as Error).message}`,
+          );
+        }
       }
     }
   }

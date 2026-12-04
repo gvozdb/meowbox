@@ -4,11 +4,16 @@ import {
 
 const STORAGE_TYPES = ['LOCAL', 'S3', 'SFTP', 'YANDEX_DISK', 'CLOUD_MAIL_RU'] as const;
 
+// Display name only (never used in paths or commands).
+const STORAGE_NAME_PATTERN = /^[a-zA-Z0-9_\-. а-яА-ЯёЁ()/:,+@#]+$/;
+const STORAGE_NAME_MESSAGE =
+  'Имя хранилища: буквы, цифры, пробел и символы _ - . ( ) / : , + @ #';
+
 export class CreateStorageLocationDto {
   @IsString()
   @MinLength(1)
   @MaxLength(64)
-  @Matches(/^[a-zA-Z0-9_\-. а-яА-ЯёЁ]+$/, { message: 'Name contains invalid characters' })
+  @Matches(STORAGE_NAME_PATTERN, { message: STORAGE_NAME_MESSAGE })
   name!: string;
 
   @IsIn(STORAGE_TYPES)
@@ -35,6 +40,7 @@ export class UpdateStorageLocationDto {
   @IsString()
   @MinLength(1)
   @MaxLength(64)
+  @Matches(STORAGE_NAME_PATTERN, { message: STORAGE_NAME_MESSAGE })
   name?: string;
 
   @IsOptional()

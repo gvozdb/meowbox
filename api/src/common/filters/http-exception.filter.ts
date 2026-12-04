@@ -72,8 +72,13 @@ export class GlobalExceptionFilter implements ExceptionFilter {
 
         // class-validator errors
         if (Array.isArray(resp.message)) {
-          details = { validation: resp.message as string[] };
-          message = 'Validation failed';
+          const validation = (resp.message as unknown[])
+            .filter((item): item is string => typeof item === 'string')
+            .map((item) => item.slice(0, 300));
+          details = { validation };
+          message = validation.length
+            ? `Validation failed: ${validation.slice(0, 3).join('; ')}`.slice(0, 1024)
+            : 'Validation failed';
           code = 'VALIDATION_ERROR';
         }
       }

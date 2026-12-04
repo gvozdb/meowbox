@@ -18,6 +18,7 @@ import {
 } from './site-manifest-file';
 import { normalizeRestoreIncludePaths } from '@meowbox/shared';
 import { deleteYandexDiskBackup } from './yandex-disk-delete';
+import { assertRemoteBackupArchive } from './remote-backup-path';
 
 interface BackupParams {
   backupId: string;
@@ -987,13 +988,19 @@ export class BackupExecutor {
     filePath: string,
     storageConfig: Record<string, string>,
   ): Promise<{ success: boolean; error?: string }> {
+    // Only archives directly inside the storage's backup folder may be removed;
+    // see assertRemoteBackupArchive.
+    const backupFolder = storageConfig.remotePath || BACKUP_HOSTS.REMOTE_ROOT;
     try {
       if (filePath.startsWith('yandex-disk:')) {
         const remotePath = filePath.replace(/^yandex-disk:/, '');
-        return await deleteYandexDiskBackup(remotePath, storageConfig.oauthToken);
+        return await deleteYandexDiskBackup(remotePath, storageConfig.oauthToken, backupFolder);
       }
       if (filePath.startsWith('cloud-mail-ru:')) {
-        const remotePath = filePath.replace(/^cloud-mail-ru:/, '');
+        const remotePath = assertRemoteBackupArchive(
+          filePath.replace(/^cloud-mail-ru:/, ''),
+          backupFolder,
+        );
         return await this.deleteFromCloudMailRu(remotePath, storageConfig);
       }
       return { success: false, error: `Unknown remote prefix: ${filePath.substring(0, 20)}` };
